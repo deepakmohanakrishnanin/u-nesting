@@ -440,16 +440,20 @@ pub fn run_brkga_nesting(
 
     // Seed the RNG for reproducibility when `config.seed` is set; otherwise use
     // system entropy (non-deterministic).
+    let reported = std::sync::Mutex::new(f64::NEG_INFINITY);
+    let live = std::sync::Arc::clone(&best_layout);
     let report = progress.map(|callback| {
         move |p: BrkgaProgress| {
-            callback(ProgressInfo::search_step(
+            let mut info = ProgressInfo::search_step(
                 "BRKGA",
                 p.generation.into(),
                 p.max_generations.into(),
                 p.best_fitness,
                 p.elapsed.as_millis() as u64,
                 p.running,
-            ))
+            );
+            info.layout = crate::placement_utils::improved_layout(&live, &reported);
+            callback(info)
         }
     });
     let brkga_result = match config.seed {

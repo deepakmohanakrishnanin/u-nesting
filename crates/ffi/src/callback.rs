@@ -322,6 +322,7 @@ mod tests {
             elapsed_ms: 250,
             phase: "GA Optimization".to_string(),
             running: true,
+            ..Default::default()
         };
 
         let json: ProgressJson = info.into();

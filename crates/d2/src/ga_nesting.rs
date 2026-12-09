@@ -584,15 +584,18 @@ pub fn run_ga_nesting(
 
     let runner = GaRunner::with_cancellation(ga_config, problem, cancelled.clone())?;
 
+    let reported = std::sync::Mutex::new(f64::NEG_INFINITY);
+    let live = std::sync::Arc::clone(&best_layout);
     let progress = progress.map(|callback| {
         move |ga_progress: GaProgress<f64>| {
-            let info = ProgressInfo::new()
+            let mut info = ProgressInfo::new()
                 .with_iteration(ga_progress.generation, max_generations)
                 .with_fitness(ga_progress.best_fitness)
                 .with_utilization(ga_progress.best_fitness) // fitness is utilization
                 .with_items(0, total_items) // we don't track placed count during GA
                 .with_elapsed(ga_progress.elapsed.as_millis() as u64)
                 .with_phase("Genetic Algorithm".to_string());
+            info.layout = crate::placement_utils::improved_layout(&live, &reported);
             callback(if ga_progress.running {
                 info
             } else {
