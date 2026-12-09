@@ -309,6 +309,26 @@ fn layout_order(a: &[Placement<f64>], b: &[Placement<f64>]) -> std::cmp::Orderin
         .unwrap_or(a.len().cmp(&b.len()))
 }
 
+/// The best layout so far, when it beats the one last reported (`seen` holds that fitness, start it at
+/// negative infinity). A progress report carries a layout only when there is a new one, so a search that
+/// reports every step does not copy the layout every step.
+pub fn improved_layout(
+    handle: &Mutex<Option<BestLayout>>,
+    seen: &Mutex<f64>,
+) -> Option<Vec<Placement<f64>>> {
+    let best = handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let best = best.as_ref()?;
+    let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if best.fitness > *seen {
+        *seen = best.fitness;
+        Some(best.placements.clone())
+    } else {
+        None
+    }
+}
+
 /// Takes the best layout out of a handle from [`SearchState::best_handle`].
 pub fn take_best(handle: &Mutex<Option<BestLayout>>) -> Option<BestLayout> {
     handle

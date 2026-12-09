@@ -839,7 +839,8 @@ impl Nester2D {
                                 .with_phase("NFP Placement")
                                 .with_items(placed_count, total_pieces)
                                 .with_utilization(total_placed_area / boundary.measure())
-                                .with_elapsed(start.elapsed_ms()),
+                                .with_elapsed(start.elapsed_ms())
+                                .with_layout(placements.clone()),
                         );
                     } else {
                         // Could not place - geometry doesn't fit
@@ -1471,7 +1472,8 @@ impl Nester2D {
                         .with_phase("BLF Placement")
                         .with_items(placed_count, total_pieces)
                         .with_utilization(total_placed_area / boundary.measure())
-                        .with_elapsed(start.elapsed_ms()),
+                        .with_elapsed(start.elapsed_ms())
+                        .with_layout(placements.clone()),
                 );
             }
         }
@@ -1594,14 +1596,14 @@ impl Nester2D {
         boundary: &Boundary2D,
         callback: ProgressCallback,
     ) -> Result<SolveResult<f64>> {
-        self.solve_multi_strip_reporting(geometries, boundary, Some(&callback))
+        self.solve_multi_strip_reporting(geometries, boundary, Some(std::sync::Arc::new(callback)))
     }
 
     fn solve_multi_strip_reporting(
         &self,
         geometries: &[Geometry2D],
         boundary: &Boundary2D,
-        progress: Option<&ProgressCallback>,
+        progress: Option<std::sync::Arc<ProgressCallback>>,
     ) -> Result<SolveResult<f64>> {
         self.validate(geometries, boundary)?;
         self.cancelled.store(false, Ordering::Relaxed);
@@ -1628,6 +1630,12 @@ impl Nester2D {
         // need are filled constructively: the limit bounds how hard each sheet
         // is optimised, never whether a needed sheet is opened.
         let mut budget_spent = false;
+
+        // What the finished sheets hold, in the global frame, so a report made
+        // while a later sheet is searched carries the whole layout so far.
+        let finished: std::sync::Arc<std::sync::Mutex<Vec<Placement<f64>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let total_pieces: usize = geometries.iter().map(|g| g.quantity()).sum();
 
         while !remaining_geometries.is_empty() && strip_index < max_strips {
             if self.cancelled.load(Ordering::Relaxed) {
@@ -1660,11 +1668,42 @@ impl Nester2D {
                 }
             };
 
+            // Reports for this sheet are lifted into the global frame: earlier
+            // sheets' placements first, this sheet's offset by its position.
+            let sheet_cb: Option<ProgressCallback> = progress.as_ref().map(|sink| {
+                let sink = std::sync::Arc::clone(sink);
+                let finished = std::sync::Arc::clone(&finished);
+                let offset = strip_index as f64 * strip_width;
+                let sheet = strip_index;
+                let counts = placed_total.clone();
+                Box::new(move |mut info: ProgressInfo| {
+                    let done = finished.lock().map(|d| d.clone()).unwrap_or_default();
+                    info.items_placed += done.len();
+                    info.total_items = total_pieces;
+                    if let Some(layout) = info.layout.take() {
+                        let mut next = counts.clone();
+                        let mut all = done;
+                        for mut p in layout {
+                            let n = next.entry(p.geometry_id.clone()).or_insert(0);
+                            p.instance = *n;
+                            *n += 1;
+                            if !p.position.is_empty() {
+                                p.position[0] += offset;
+                            }
+                            p.boundary_index = sheet;
+                            all.push(p);
+                        }
+                        info.layout = Some(all);
+                    }
+                    sink(info);
+                }) as ProgressCallback
+            });
+
             // Solve on current strip
             let strip_result = sheet_nester
                 .as_ref()
                 .unwrap_or(self)
-                .run_strategy_reporting(&remaining_geometries, boundary, progress)?;
+                .run_strategy_reporting(&remaining_geometries, boundary, sheet_cb.as_ref())?;
             // A sheet that ran out of the whole of what was left spent the
             // limit; the run then says so whatever the fill after it reports.
             if whole_budget && strip_result.stop_reason == StopReason::TimeLimit {
@@ -1709,6 +1748,9 @@ impl Nester2D {
                 }
                 placement.boundary_index = strip_index;
                 *strip_placed.entry(gid).or_insert(0) += 1;
+                if let Ok(mut d) = finished.lock() {
+                    d.push(placement.clone());
+                }
                 final_result.placements.push(placement);
             }
 
@@ -2693,6 +2735,38 @@ mod tests {
 
         // Verify result
         assert_eq!(result.placements.len(), 2);
+    }
+
+    #[test]
+    fn multi_strip_reports_carry_the_layout_across_sheets() {
+        use std::sync::{Arc, Mutex};
+
+        // Four 40x40 pieces on 50x50 sheets need four sheets.
+        let geometries = vec![Geometry2D::rectangle("R", 40.0, 40.0).with_quantity(4)];
+        let boundary = Boundary2D::rectangle(50.0, 50.0);
+        let nester = Nester2D::new(Config::default().with_strategy(Strategy::BottomLeftFill));
+
+        let layouts: Arc<Mutex<Vec<Vec<Placement<f64>>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = layouts.clone();
+        let callback: ProgressCallback = Box::new(move |info| {
+            assert!(info.items_placed <= info.total_items);
+            assert_eq!(info.total_items, 4);
+            if let Some(l) = info.layout {
+                sink.lock().unwrap().push(l);
+            }
+        });
+        let result = nester
+            .solve_multi_strip_with_progress(&geometries, &boundary, callback)
+            .unwrap();
+        assert_eq!(result.placements.len(), 4);
+
+        let layouts = layouts.lock().unwrap();
+        let last = layouts.last().expect("a report carried a layout");
+        assert_eq!(last.len(), 4, "the last layout holds every piece");
+        let mut sheets: Vec<usize> = last.iter().map(|p| p.boundary_index).collect();
+        sheets.sort_unstable();
+        assert_eq!(sheets, vec![0, 1, 2, 3]);
+        assert!(last.iter().all(|p| p.position[0] >= p.boundary_index as f64 * 50.0 - 1e-6));
     }
 
     #[test]

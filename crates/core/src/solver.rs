@@ -478,6 +478,10 @@ pub struct ProgressInfo {
     pub phase: String,
     /// Whether the solver is still running.
     pub running: bool,
+    /// The best layout the run has so far, when the strategy keeps one. Absent from a report where the
+    /// layout has not changed since the last one that carried it, and always absent from strategies
+    /// that only report counts. The placements are real ones the solver holds, never an estimate.
+    pub layout: Option<Vec<crate::placement::Placement<f64>>>,
 }
 
 impl ProgressInfo {
@@ -549,6 +553,12 @@ impl ProgressInfo {
         } else {
             info.finished()
         }
+    }
+
+    /// Attaches the best layout so far (see [`ProgressInfo::layout`]).
+    pub fn with_layout(mut self, layout: Vec<crate::placement::Placement<f64>>) -> Self {
+        self.layout = Some(layout);
+        self
     }
 
     /// Marks the solver as finished.
